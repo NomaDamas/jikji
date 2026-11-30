@@ -19,10 +19,11 @@ impl DocumentParser for PdfParser {
     }
 
     fn parse(&self, input: ParserInput<'_>) -> ParsedDocument {
-        // The PDF library still has panic paths for malformed font/page structures.
-        // Keep these within the parser's failure boundary, never scrape raw bytes.
-        match std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(input.bytes)) {
-            Ok(Ok(text)) => {
+        // The PDF library still panics on some font encodings (`UniKS-UCS2-H`, used by Korean
+        // PDFs) and malformed structures. The release profile unwinds, so the panic stays inside
+        // this file's failure boundary instead of stopping the whole index.
+        match catch_quietly(|| pdf_extract::extract_text_from_mem(input.bytes)) {
+            Some(Ok(text)) => {
                 let status = if text.trim().is_empty() {
                     ParseStatus::MetadataOnly
                 } else {
@@ -33,6 +34,27 @@ impl DocumentParser for PdfParser {
             _ => ParsedDocument::failed(self.name()),
         }
     }
+}
+
+/// Runs `work`, turning a panic into `None` without printing the panic message: a document that
+/// one library cannot read is an ordinary parse failure, not an error for the person's terminal.
+fn catch_quietly<T>(work: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<T> {
+    thread_local! {
+        static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !QUIET.with(std::cell::Cell::get) {
+                previous(info);
+            }
+        }));
+    });
+    QUIET.with(|quiet| quiet.set(true));
+    let result = std::panic::catch_unwind(work);
+    QUIET.with(|quiet| quiet.set(false));
+    result.ok()
 }
 
 #[derive(Debug, Default)]

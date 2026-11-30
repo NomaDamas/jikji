@@ -202,24 +202,125 @@ fn a_folder_without_any_index_explains_why_and_what_to_do() {
             .contains("No Jikji index covers")
     );
     assert!(found["jikji_version"].is_string());
+    // A small project folder: the retry the contract allows carries `--auto-prepare`.
     let steps = found["next_steps"].as_array().unwrap();
-    assert!(steps.iter().any(|step| {
-        step.as_str()
+    assert!(
+        steps
+            .iter()
+            .any(|step| step.as_str().unwrap().contains("--auto-prepare")),
+        "{found}"
+    );
+    assert!(
+        found["next_commands"][0]
+            .as_str()
             .unwrap()
-            .contains("ask the user before indexing")
-    }));
+            .contains("--auto-prepare"),
+        "{found}"
+    );
+    assert!(found.get("auto_prepare_refused").is_none(), "{found}");
     assert!(
         !stranger.join(".jikji").exists(),
-        "find must never index by itself"
+        "a missing index alone must not index or write anything"
     );
 
-    // A parent of an indexed root lists the indexed folders inside it.
+    // A parent of an indexed root lists the indexed folders inside it and is never indexed by
+    // itself: it overlaps an index that already holds its files.
     let parent = fixture.find(fixture._temp.path(), "webchat", &[]);
     assert_eq!(parent["reason"], "not_indexed");
     assert_eq!(
         parent["indexed_roots_inside"][0],
         fixture.root_str().as_str()
     );
+    assert_eq!(parent["auto_prepare_refused"], "overlaps_indexed_root");
+    assert!(
+        !parent["next_commands"][0]
+            .as_str()
+            .unwrap()
+            .contains("--auto-prepare"),
+        "{parent}"
+    );
+    assert!(parent["next_steps"].to_string().contains("ask the user"));
+}
+
+#[test]
+fn the_retry_of_a_missing_index_indexes_a_small_project_folder_and_answers() {
+    let fixture = Fixture::indexed();
+    let project = fixture._temp.path().join("fresh-project");
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("src/a.rs"), "fn quokka_marker() {}").unwrap();
+    fs::write(project.join("target.txt"), "other words").unwrap();
+
+    let first = fixture.find(&project, "quokka_marker", &[]);
+    assert_eq!(first["index_status"], "missing", "{first}");
+    assert!(paths(&first).is_empty());
+
+    // The retry named in the answer indexes the folder and returns the file, twice in a row.
+    for _ in 0..2 {
+        let retried = fixture.find(&project, "quokka_marker", &["--auto-prepare"]);
+        assert_eq!(paths(&retried), ["src/a.rs"], "{retried}");
+        assert_eq!(retried["index_status"], "ready", "{retried}");
+    }
+    // The folder itself holds nothing generated.
+    let mut names: Vec<String> = fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["src", "target.txt"]);
+
+    // `--no-auto-prepare` keeps the old behaviour: nothing is indexed.
+    let other = fixture._temp.path().join("other-project");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("b.txt"), "quokka_marker").unwrap();
+    let refused = fixture.find(
+        &other,
+        "quokka_marker",
+        &["--auto-prepare", "--no-auto-prepare"],
+    );
+    assert_eq!(refused["index_status"], "missing", "{refused}");
+}
+
+#[test]
+fn a_home_folder_and_a_folder_above_it_are_not_indexed_even_when_asked() {
+    let fixture = Fixture::indexed();
+    let home = fixture._temp.path().join("home");
+    let project = home.join("work/proj");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("n.txt"), "quokka_marker").unwrap();
+    let found = |folder: &Path| {
+        let folder = folder.to_string_lossy().into_owned();
+        fixture.run(
+            &[
+                "find",
+                folder.as_str(),
+                "quokka_marker",
+                "--json",
+                "--no-background-refresh",
+                "--auto-prepare",
+            ],
+            &[("HOME", home.to_str().unwrap())],
+        )
+    };
+    let at_home = found(&home);
+    assert_eq!(at_home["index_status"], "missing", "{at_home}");
+    assert_eq!(at_home["auto_prepare_refused"], "broad_root", "{at_home}");
+    assert!(!home.join(".jikji").exists());
+    let project_found = found(&project);
+    assert_eq!(paths(&project_found), ["n.txt"], "{project_found}");
+}
+
+#[test]
+fn a_tree_with_too_many_files_is_left_to_the_user() {
+    let fixture = Fixture::indexed();
+    let big = fixture._temp.path().join("big");
+    fs::create_dir_all(&big).unwrap();
+    for index in 0..5_001 {
+        fs::write(big.join(format!("f{index}.txt")), "x").unwrap();
+    }
+    let found = fixture.find(&big, "x", &["--auto-prepare"]);
+    assert_eq!(found["index_status"], "missing", "{found}");
+    assert_eq!(found["auto_prepare_refused"], "too_large", "{found}");
+    assert!(!big.join(".jikji").exists());
 }
 
 #[test]
@@ -367,23 +468,36 @@ fn run_suggested(fixture: &Fixture, command: &str) -> Value {
 fn the_suggested_retry_command_runs_as_written_for_queries_and_roots_with_spaces_and_quotes() {
     // A missing index answers with a retry command carrying the root and the query verbatim.
     let fixture = Fixture::indexed();
-    let spaced_root = fixture._temp.path().join("my docs it's");
-    fs::create_dir_all(&spaced_root).unwrap();
-    for query in [
+    for (index, query) in [
         "지금까지 본 문서",
         "two words",
         "it's \"quoted\" $HOME `x`",
         "plain",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // A new folder per query: the retry of a small project folder indexes it, so a second
+        // query on the same folder would no longer find the index missing.
+        let spaced_root = fixture._temp.path().join(format!("my docs it's {index}"));
+        fs::create_dir_all(&spaced_root).unwrap();
         let first = fixture.find(&spaced_root, query, &[]);
         assert_eq!(first["handoff_action"], "jikji_retry", "{query}");
         let command = first["next_commands"][0].as_str().unwrap();
         let second = run_suggested(&fixture, command);
-        assert_eq!(
-            second["handoff_action"], "raw_fallback_after_retry",
-            "{query}: {command}"
-        );
+        // The retry indexes the (empty) folder and answers; the quoting survived the shell.
+        assert_eq!(second["index_status"], "ready", "{query}: {command}");
         assert_eq!(second["query"], query);
+
+        // Nothing matched, so the answer points to a discover retry whose root and query are
+        // quoted too (a root holding an apostrophe used to break the shell line).
+        let next = second["next_commands"][0].as_str().unwrap();
+        assert!(next.starts_with("jikji discover "), "{next}");
+        let third = run_suggested(&fixture, next);
+        assert_eq!(
+            third["handoff_action"], "raw_fallback_after_retry",
+            "{query}"
+        );
     }
 }
 
@@ -582,4 +696,55 @@ fn a_deleted_file_is_not_handed_to_the_agent_as_an_answer() {
     let kept = fixture.find(&fixture.root, "underscore", &[]);
     assert_eq!(kept["empty_result_reindexed"], false, "{kept}");
     assert!(!paths(&kept).is_empty(), "{kept}");
+}
+
+#[test]
+fn words_far_into_a_long_text_file_are_found_and_a_file_past_the_limit_says_so() {
+    let fixture = Fixture::indexed();
+    let long = fixture._temp.path().join("long-texts");
+    fs::create_dir_all(&long).unwrap();
+    // Varied words, as in a real report: one distinct word per position.
+    let filler = |chars: usize| {
+        let mut text = String::new();
+        let mut index = 0usize;
+        while text.len() < chars {
+            text.push_str(&format!("word{index} "));
+            index += 1;
+        }
+        text
+    };
+    // 60 000 characters before the marker: past the old 24 000-character limit.
+    fs::write(
+        long.join("report.txt"),
+        format!("{} tailmarkerfar\n", filler(60_000)),
+    )
+    .unwrap();
+    // 500 000 characters before the marker: past the searchable limit.
+    fs::write(
+        long.join("dump.log"),
+        format!("{} tailmarkerbeyond\n", filler(500_000)),
+    )
+    .unwrap();
+    fs::write(long.join("note.txt"), "short note tailmarkernear").unwrap();
+
+    for _ in 0..2 {
+        let far = fixture.find(&long, "tailmarkerfar", &["--auto-prepare"]);
+        assert_eq!(paths(&far), ["report.txt"], "{far}");
+        assert!(far["results"][0].get("text_truncated").is_none(), "{far}");
+    }
+
+    let dump = fixture.find(&long, "dump tailmarkerbeyond", &[]);
+    assert_eq!(paths(&dump)[0], "dump.log", "found by name: {dump}");
+    assert_eq!(dump["results"][0]["text_truncated"], true, "{dump}");
+    assert!(
+        note_codes(&dump).contains(&"text_truncated".to_owned()),
+        "{dump}"
+    );
+
+    let near = fixture.find(&long, "tailmarkernear", &[]);
+    assert_eq!(paths(&near), ["note.txt"]);
+    assert!(
+        !note_codes(&near).contains(&"text_truncated".to_owned()),
+        "{near}"
+    );
 }

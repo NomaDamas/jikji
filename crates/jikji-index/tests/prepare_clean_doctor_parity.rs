@@ -315,3 +315,114 @@ fn a_folder_the_parent_index_does_not_hold_may_be_indexed_but_one_it_holds_may_n
     // Still refreshable on its own, twice.
     prepare(&later, &PrepareOptions::default()).expect("exact refresh");
 }
+
+fn indexed_paths(root: &std::path::Path) -> Vec<String> {
+    let mut paths: Vec<String> = load_artifacts(root, "files")
+        .unwrap()
+        .iter()
+        // A file that leaves the index is kept as a `deleted` record; count live files only.
+        .filter(|row| row["status"] != "deleted")
+        .filter_map(|row| row["path"].as_str().map(str::to_owned))
+        .collect();
+    paths.sort();
+    paths
+}
+
+/// A git repository with source, a Cargo build folder, a git-ignored log folder and a folder named
+/// `build` that is somebody's documents (no project file beside it).
+fn build_output_fixture(temp: &std::path::Path) -> std::path::PathBuf {
+    let repo = temp.join("repo");
+    for dir in [".git", "src", "target/debug", "logs", "papers/build"] {
+        fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    fs::write(repo.join("Cargo.toml"), "[package]\nname='x'").unwrap();
+    fs::write(repo.join(".gitignore"), "logs/\n").unwrap();
+    fs::write(repo.join("src/main.rs"), "fn main() {}").unwrap();
+    fs::write(repo.join("target/debug/main.d"), "generated").unwrap();
+    fs::write(repo.join("logs/run.log"), "noise").unwrap();
+    fs::write(repo.join("papers/build/report.txt"), "my report").unwrap();
+    repo
+}
+
+#[test]
+fn build_output_and_git_ignored_files_are_left_out_unless_asked_for() {
+    let temp = tempfile::tempdir().unwrap();
+    let (_lock, _data) = isolate_data_dir();
+    let repo = build_output_fixture(temp.path());
+
+    prepare(&repo, &PrepareOptions::default()).unwrap();
+    assert_eq!(
+        indexed_paths(&repo),
+        ["Cargo.toml", "papers/build/report.txt", "src/main.rs"]
+    );
+    // A rebuild writes into the skipped folders: the index does not look changed.
+    fs::write(repo.join("target/debug/other.d"), "more generated").unwrap();
+    fs::write(repo.join("logs/run2.log"), "more noise").unwrap();
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::Ready
+    );
+    // A real source change still does.
+    fs::write(repo.join("src/lib.rs"), "pub fn x() {}").unwrap();
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::ChangedUsingPreviousIndex
+    );
+
+    // Asked for explicitly, everything is indexed and compared again.
+    let all = PrepareOptions {
+        include_build_output: true,
+        ..PrepareOptions::default()
+    };
+    prepare(&repo, &all).unwrap();
+    let paths = indexed_paths(&repo);
+    assert!(
+        paths.contains(&"target/debug/main.d".to_owned()),
+        "{paths:?}"
+    );
+    assert!(paths.contains(&"logs/run.log".to_owned()), "{paths:?}");
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::Ready
+    );
+    fs::write(repo.join("target/debug/third.d"), "x").unwrap();
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::ChangedUsingPreviousIndex,
+        "an index that holds build output is compared with build output"
+    );
+}
+
+#[test]
+fn an_index_built_before_build_output_was_left_out_is_compared_by_its_own_rule() {
+    // Indexes made by older releases have no `build_output` field and do hold `target/`. Comparing
+    // them without `target/` would call every one of them changed on the first search.
+    let temp = tempfile::tempdir().unwrap();
+    let (_lock, _data) = isolate_data_dir();
+    let repo = build_output_fixture(temp.path());
+    let all = PrepareOptions {
+        include_build_output: true,
+        ..PrepareOptions::default()
+    };
+    prepare(&repo, &all).unwrap();
+    let mut manifest = jikji_core::storage::load_artifact(&repo, "manifest")
+        .unwrap()
+        .unwrap();
+    manifest.as_object_mut().unwrap().remove("build_output");
+    jikji_core::storage::replace_artifacts(&repo, &[("manifest", manifest)]).unwrap();
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::Ready
+    );
+    // The next prepare (default options) leaves build output out and records it.
+    prepare(&repo, &PrepareOptions::default()).unwrap();
+    assert!(
+        !indexed_paths(&repo)
+            .iter()
+            .any(|path| path.starts_with("target/"))
+    );
+    assert_eq!(
+        search_index_status(&repo, 86_400).status,
+        IndexStatus::Ready
+    );
+}

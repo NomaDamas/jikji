@@ -1,3 +1,4 @@
+use jikji_core::build_output::BuildOutputFilter;
 use jikji_core::storage::{cloud_drive_path_blocked, load_artifact, open_database, root_id};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -154,7 +155,18 @@ fn tree_changed(root: &Path, manifest: &Value) -> Option<bool> {
     if stored_files > max_files_for_budget(freshness_budget()) {
         return None;
     }
-    let current = compute_source_tree_digest(root, Instant::now() + freshness_budget())?;
+    // An index built before build output was left out (no `build_output` field), or built with it
+    // included, is compared with build output included: the rule it was built with.
+    let include_build_output = manifest
+        .get("build_output")
+        .and_then(|value| value.get("excluded"))
+        .and_then(Value::as_bool)
+        .is_none_or(|excluded| !excluded);
+    let current = compute_source_tree_digest(
+        root,
+        Instant::now() + freshness_budget(),
+        include_build_output,
+    )?;
     Some(current != stored)
 }
 
@@ -166,9 +178,19 @@ fn max_files_for_budget(budget: Duration) -> u64 {
     FILES_PER_SECOND.saturating_mul(budget.as_millis().min(u128::from(u64::MAX)) as u64) / 1000
 }
 
-fn compute_source_tree_digest(root: &Path, deadline: Instant) -> Option<String> {
+fn compute_source_tree_digest(
+    root: &Path,
+    deadline: Instant,
+    include_build_output: bool,
+) -> Option<String> {
     let mut files = Vec::new();
-    if !collect_files(root, root, &mut files, deadline) {
+    // Same rule as the scan that built the index: build output and git-ignored files are not part
+    // of the tree, so a rebuild into `target/` never makes the index look changed.
+    let mut build_output = BuildOutputFilter::new(root, include_build_output);
+    let rules = build_output.enter_dir(root);
+    let finished = collect_files(root, root, &mut files, deadline, &mut build_output);
+    build_output.leave_dir(rules);
+    if !finished {
         return None;
     }
     files.sort();
@@ -196,7 +218,13 @@ fn compute_source_tree_digest(root: &Path, deadline: Instant) -> Option<String> 
 }
 
 /// Collects the files below `current`; false when `deadline` passed before the walk finished.
-fn collect_files(root: &Path, current: &Path, files: &mut Vec<PathBuf>, deadline: Instant) -> bool {
+fn collect_files(
+    root: &Path,
+    current: &Path,
+    files: &mut Vec<PathBuf>,
+    deadline: Instant,
+    build_output: &mut BuildOutputFilter,
+) -> bool {
     let Ok(entries) = fs::read_dir(current) else {
         return true;
     };
@@ -211,9 +239,15 @@ fn collect_files(root: &Path, current: &Path, files: &mut Vec<PathBuf>, deadline
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
+        if build_output.skips(current, &name, file_type.is_dir()) {
+            continue;
+        }
         let path = entry.path();
         if file_type.is_dir() {
-            if !collect_files(root, &path, files, deadline) {
+            let rules = build_output.enter_dir(&path);
+            let finished = collect_files(root, &path, files, deadline, build_output);
+            build_output.leave_dir(rules);
+            if !finished {
                 return false;
             }
         } else if file_type.is_file()

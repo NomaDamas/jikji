@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use jikji_core::build_output::BuildOutputFilter;
 use jikji_core::{JIKJI_DIR, JikjiError, PrepareOptions, Result, io_error};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -59,7 +60,9 @@ pub fn scan_root(root: &Path, options: &PrepareOptions) -> Result<ScanResult> {
     }
 
     let mut state = ScanState::new(options.clone(), clean_root.clone());
+    let root_rules = state.build_output.enter_dir(&clean_root);
     state.walk(&clean_root)?;
+    state.build_output.leave_dir(root_rules);
     state.files.sort();
     state.dirs.sort();
     let signature = source_tree_signature(&clean_root, &state.files, &state.dirs);
@@ -79,16 +82,19 @@ struct ScanState {
     files: Vec<PathBuf>,
     dirs: Vec<PathBuf>,
     truncated: bool,
+    build_output: BuildOutputFilter,
 }
 
 impl ScanState {
     fn new(options: PrepareOptions, root: PathBuf) -> Self {
+        let build_output = BuildOutputFilter::new(&root, options.include_build_output);
         Self {
             options,
             root,
             files: Vec::new(),
             dirs: Vec::new(),
             truncated: false,
+            build_output,
         }
     }
 
@@ -122,9 +128,15 @@ impl ScanState {
             if file_type.is_symlink() {
                 continue;
             }
+            if self.build_output.skips(current, &name, file_type.is_dir()) {
+                continue;
+            }
             if file_type.is_dir() {
                 self.dirs.push(path.clone());
-                self.walk(&path)?;
+                let rules = self.build_output.enter_dir(&path);
+                let walked = self.walk(&path);
+                self.build_output.leave_dir(rules);
+                walked?;
                 continue;
             }
             if file_type.is_file() {

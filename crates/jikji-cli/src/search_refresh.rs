@@ -107,6 +107,9 @@ fn append_optional_prepare_args(command: &mut Command, options: &PrepareOptions)
     if options.include_sensitive {
         command.arg("--include-sensitive");
     }
+    if options.include_build_output {
+        command.arg("--include-build-output");
+    }
     if let Some(max_files) = options.max_files {
         command.arg("--max-files").arg(max_files.to_string());
     }

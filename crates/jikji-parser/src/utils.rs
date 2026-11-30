@@ -62,6 +62,14 @@ pub fn decode_xml_strict(bytes: &[u8]) -> Option<String> {
             return None;
         }
     }
+    // Bytes that do not decode were already refused above, so a U+FFFD left in decoded XML is a
+    // replacement character someone saved into a cell or paragraph: drop it and keep the rest of
+    // the document instead of failing all of it. Control characters still mean it is not text.
+    let text = if text.contains('\u{fffd}') {
+        text.replace('\u{fffd}', "")
+    } else {
+        text
+    };
     is_text(text.as_str()).then_some(text)
 }
 

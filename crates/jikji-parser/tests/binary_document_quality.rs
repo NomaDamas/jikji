@@ -92,3 +92,38 @@ fn doc_files_that_are_really_rtf_or_docx_are_parsed_by_content() {
     );
     assert!(html.text.contains("html marker"), "{html:?}");
 }
+
+#[test]
+fn a_pdf_whose_font_encoding_makes_the_library_panic_fails_alone() {
+    // A Type0 font with `/Encoding /UniKS-UCS2-H` (common in Korean PDFs) makes the PDF library
+    // panic. The file must come back as a failed parse, and the parser must keep working.
+    let registry = ParserRegistry::with_defaults();
+    let bytes = include_bytes!("fixtures/korean-cmap-unsupported-encoding.pdf");
+    for _ in 0..2 {
+        let parsed = registry.parse_bytes("korean.pdf", bytes, 4_000);
+        assert_eq!(parsed.status, ParseStatus::Failed);
+        assert!(parsed.text.is_empty());
+    }
+    let after = registry.parse_bytes("note.txt", b"still parsing", 4_000);
+    assert_eq!(after.status, ParseStatus::Success);
+}
+
+#[test]
+fn release_builds_unwind_so_a_parser_panic_stays_inside_one_file() {
+    // With `panic = "abort"` the catch above never runs in the shipped binary: one such PDF stops
+    // the whole index. Debug test builds always unwind, so the profile itself is checked here.
+    let manifest = include_str!("../../../Cargo.toml");
+    let release = manifest
+        .split("[profile.release]")
+        .nth(1)
+        .expect("release profile")
+        .split("\n[")
+        .next()
+        .unwrap();
+    assert!(
+        !release
+            .lines()
+            .any(|line| line.trim_start().starts_with("panic") && line.contains("abort")),
+        "release profile must not abort on panic:\n{release}"
+    );
+}

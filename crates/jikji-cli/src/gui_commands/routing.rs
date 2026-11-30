@@ -1247,6 +1247,7 @@ fn append_find_option_flags(out: &mut String, query: &str) {
         "no_background_refresh",
         "include_hidden",
         "include_sensitive",
+        "include_build_output",
     ] {
         if query_bool(query, name) {
             out.push_str(&format!("&{name}=1"));
@@ -1766,6 +1767,9 @@ fn settings_mutation_response(state: &GuiState, query: &str) -> HttpResponse {
     if query_value(query, "include_sensitive").is_some() {
         settings["include_sensitive"] = json!(query_bool(query, "include_sensitive"));
     }
+    if query_value(query, "include_build_output").is_some() {
+        settings["include_build_output"] = json!(query_bool(query, "include_build_output"));
+    }
     if let Some(v) = query_usize(query, "max_files") {
         settings["max_files"] = json!(v);
     }
@@ -1838,6 +1842,7 @@ fn prepare_options_from_settings(settings: &serde_json::Value) -> PrepareOptions
     PrepareOptions {
         include_hidden: settings["include_hidden"].as_bool().unwrap_or(false),
         include_sensitive: settings["include_sensitive"].as_bool().unwrap_or(false),
+        include_build_output: settings["include_build_output"].as_bool().unwrap_or(false),
         max_files: settings["max_files"]
             .as_u64()
             .and_then(|v| usize::try_from(v).ok()),
@@ -1885,6 +1890,7 @@ fn prepare_options_from_query(query: &str) -> PrepareOptions {
     let mut options = PrepareOptions {
         include_hidden: query_bool(query, "include_hidden"),
         include_sensitive: query_bool(query, "include_sensitive"),
+        include_build_output: query_bool(query, "include_build_output"),
         max_files: crate::prepare_commands::normalize_max_files(query_usize(query, "max_files")),
         ..Default::default()
     };

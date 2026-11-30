@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+pub mod build_output;
 pub mod cloud_content;
 pub mod compression;
 pub mod storage;
@@ -118,6 +119,10 @@ pub struct PrepareOptions {
     /// Do not write `.jikji_agent_map.md` into the prepared root.
     #[serde(default)]
     pub skip_root_map: bool,
+    /// Index build output (`target/`, `dist/`, ... beside a project file) and git-ignored files
+    /// too. Off by default: see `build_output`.
+    #[serde(default)]
+    pub include_build_output: bool,
 }
 
 fn default_archive_max_entries() -> usize {
@@ -151,6 +156,7 @@ impl Default for PrepareOptions {
             archive_max_total_bytes: default_archive_max_total_bytes(),
             clean_reindex: false,
             skip_root_map: false,
+            include_build_output: false,
         }
     }
 }

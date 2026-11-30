@@ -74,13 +74,35 @@ pub(crate) fn read_source_text(path: PathBuf, limit: usize) -> String {
             Err(_) => decode_korean_legacy(&raw, raw.len() as u64 == max_bytes),
         }
     };
-    text.filter(|value| {
-        !value
-            .chars()
-            .any(|ch| ch == '\u{fffd}' || (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')))
-    })
-    .map(|value| value.chars().take(limit).collect())
-    .unwrap_or_default()
+    text.and_then(|value| searchable_text(&value, limit))
+        .unwrap_or_default()
+}
+
+/// Share of replacement or control characters above which a decoded text is treated as binary
+/// data, not as text with a few stray characters.
+const MAX_STRAY_PER_THOUSAND: usize = 5;
+
+/// The first `limit` characters of `text` without its replacement and control characters (tab and
+/// line breaks are kept), or `None` when such characters are frequent enough to mean binary data.
+/// PDF and spreadsheet text often carries a handful of them; dropping the whole text for one made
+/// its words unsearchable.
+fn searchable_text(text: &str, limit: usize) -> Option<String> {
+    let is_stray =
+        |ch: char| ch == '\u{fffd}' || (ch.is_control() && !matches!(ch, '\t' | '\n' | '\r'));
+    let mut total = 0usize;
+    let mut stray = 0usize;
+    let mut kept = String::with_capacity(text.len().min(limit.saturating_mul(4)));
+    let mut kept_chars = 0usize;
+    for ch in text.chars() {
+        total += 1;
+        if is_stray(ch) {
+            stray += 1;
+        } else if kept_chars < limit {
+            kept.push(ch);
+            kept_chars += 1;
+        }
+    }
+    (stray * 1000 <= total * MAX_STRAY_PER_THOUSAND).then_some(kept)
 }
 
 /// Korean Windows text files are often CP949, not UTF-8. A file cut by the byte limit may end in
@@ -230,5 +252,32 @@ mod tests {
         fs::write(&path, &bytes).expect("cp949 file");
         // limit 1 char -> 4 bytes read: 'a' + '가' + the first byte of '나'.
         assert_eq!(read_source_text(path, 1), "a");
+    }
+
+    #[test]
+    fn a_few_stray_characters_are_dropped_and_the_text_kept_but_binary_is_refused() {
+        let tmp = temp_tree("stray");
+        // PDF text with a few control characters between author names, and one U+FFFD.
+        let mut text =
+            "Less Is More for Alignment\nChunting Zhou\u{16} Pengfei Liu\u{15}\n".to_owned();
+        text.push_str(&"seeking a relaxing environment to socialise ".repeat(200));
+        text.push('\u{fffd}');
+        text.push_str(" tailword");
+        let path = tmp.0.join("paper.txt");
+        fs::write(&path, &text).expect("paper");
+        let read = read_source_text(path.clone(), 1_000_000);
+        assert!(read.contains("Chunting Zhou Pengfei Liu"), "{read}");
+        assert!(
+            read.ends_with(" tailword"),
+            "the text after the stray characters is kept"
+        );
+        assert!(!read.contains('\u{fffd}') && !read.contains('\u{16}'));
+        // The limit counts kept characters.
+        assert_eq!(read_source_text(path, 10), "Less Is Mo");
+
+        // Mostly control bytes: still binary, still refused.
+        let blob = tmp.0.join("blob.txt");
+        fs::write(&blob, "ab\u{1}\u{2}\u{3}\u{4}cd\u{5}\u{6}".repeat(50)).expect("blob");
+        assert_eq!(read_source_text(blob, 1_000), "");
     }
 }

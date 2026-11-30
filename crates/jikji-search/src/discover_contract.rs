@@ -40,12 +40,13 @@ pub(crate) fn next_commands(
     if confidence != "low" || verified_retry {
         return Vec::new();
     }
+    let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     vec![format!(
-        "jikji discover '{}' '{}' --top-k {} --after-jikji-retry --retry-proof '{}' --json",
-        root.display(),
-        retry_query.replace('\'', "'\\''"),
+        "jikji discover {} {} --top-k {} --after-jikji-retry --retry-proof {} --json",
+        quote(&root.display().to_string()),
+        quote(retry_query),
         top_k,
-        retry_proof
+        quote(retry_proof)
     )]
 }
 

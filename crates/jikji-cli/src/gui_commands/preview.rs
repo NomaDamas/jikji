@@ -165,7 +165,8 @@ fn is_document_extension(path: &Path) -> bool {
 const MAX_PARSE_NOW_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Extensions parsed on demand by Jikji's bounds-checked parsers. PDF is deliberately excluded:
-/// its third-party parser can panic and release builds use `panic = "abort"`.
+/// its third-party parser can panic or run long on malformed files, which a snippet request
+/// should not wait for; the indexer parses PDFs with a per-file timeout instead.
 const PARSE_NOW_EXTENSIONS: &[&str] = &[
     "docx", "pptx", "ppsx", "doc", "dot", "ppt", "pps", "pot", "hwp", "rtf",
 ];

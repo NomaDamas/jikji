@@ -105,6 +105,27 @@ pub(crate) fn plan(
             ),
         });
     }
+    // Long files are searchable in their first part only. When such a file is a result and some of
+    // the request's words were not found in it, the rest of the file was never looked at.
+    let truncated: Vec<&str> = results
+        .iter()
+        .filter(|r| r["text_truncated"] == true)
+        .filter(|r| {
+            let found = r["matched_words"].as_array().map_or(0, Vec::len);
+            found < words.len().max(1)
+        })
+        .filter_map(|r| r["path"].as_str())
+        .collect();
+    if !truncated.is_empty() && exact.is_none() {
+        not_searched.push("text_past_index_limit");
+        notes.push(PlanNote {
+            code: "text_truncated",
+            message: format!(
+                "Only the first part of the text of {} is searchable (results[].text_truncated), and not every word of the request was found in it. A word that appears only further on was not looked at: grep inside the file for it before concluding it is not there.",
+                truncated.join(", ")
+            ),
+        });
+    }
     not_searched.sort_unstable();
     not_searched.dedup();
 
@@ -379,5 +400,37 @@ mod tests {
         let p = plan("notes clip", Path::new("/w"), &results, None);
         assert_eq!(p.json["intent"], "files_by_name_or_text");
         assert_eq!(codes(&p), ["non_text_name_match_only"]);
+    }
+
+    #[test]
+    fn a_truncated_file_missing_a_requested_word_is_flagged_and_a_full_match_is_not() {
+        let words = ["budget".to_owned(), "appendix".to_owned()];
+        let partial = json!({"path": "big.log", "file_kind": "text", "text_indexed": true,
+            "matched_in": ["text"], "matched_words": ["budget"], "text_truncated": true});
+        let p = super::plan("budget appendix", Path::new("/w"), &[partial], None, &words);
+        assert_eq!(codes(&p), ["text_truncated"]);
+        assert!(p.notes[0].message.contains("big.log"));
+        assert!(
+            p.json["not_searched"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("text_past_index_limit"))
+        );
+
+        let full = json!({"path": "big.log", "file_kind": "text", "text_indexed": true,
+            "matched_in": ["text"], "matched_words": ["budget", "appendix"], "text_truncated": true});
+        let found = super::plan("budget appendix", Path::new("/w"), &[full], None, &words);
+        assert!(
+            codes(&found).is_empty(),
+            "every word was found: no doubt to raise"
+        );
+
+        let whole = json!({"path": "small.txt", "file_kind": "text", "text_indexed": true,
+            "matched_in": ["text"], "matched_words": ["budget"]});
+        let small = super::plan("budget appendix", Path::new("/w"), &[whole], None, &words);
+        assert!(
+            codes(&small).is_empty(),
+            "a fully indexed file is not flagged"
+        );
     }
 }

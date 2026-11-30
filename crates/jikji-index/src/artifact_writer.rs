@@ -59,6 +59,7 @@ pub(crate) fn write_static_artifacts(
             "note": "image/audio/video OCR-ASR is opt-in; metadata is recorded by default"
         },
         "source_tree_signature": scan.signature,
+        "build_output": {"excluded": !options.include_build_output},
         "search_index_bytes": search_index_bytes(&index_dir),
         "index_dir": index_dir,
         "database": database_path()?,

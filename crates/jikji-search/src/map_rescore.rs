@@ -6,6 +6,9 @@ use crate::map_query::{
 };
 use crate::tokenizer::{compact_lookup_text, filename_lookup_keys, tokens};
 
+/// Characters of a candidate's text the re-scoring step reads.
+const RESCORE_BODY_CHARS: usize = 64_000;
+
 pub(crate) fn rescore(
     query: &str,
     row: &Value,
@@ -19,7 +22,14 @@ pub(crate) fn rescore(
     let path = value_str(row, "path").to_lowercase();
     let name = value_str(row, "name").to_lowercase();
     let summary = value_str(row, "summary").to_lowercase();
-    let body = value_str(row, "body_text").to_lowercase();
+    // Re-scoring reads the body several times per candidate. It looks at the first part only, as
+    // much as indexes held before long texts became searchable, so ranking and search time stay
+    // as they were; the term index above it already found words further into the text.
+    let body = value_str(row, "body_text")
+        .chars()
+        .take(RESCORE_BODY_CHARS)
+        .collect::<String>()
+        .to_lowercase();
     let content = array_text(row, "content_terms").to_lowercase();
     let rare = array_text(row, "rare_terms").to_lowercase();
     let phrases = array_text(row, "phrase_signatures").to_lowercase();

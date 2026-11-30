@@ -32,6 +32,10 @@ pub(crate) struct FindArgs {
     pub(crate) include_hidden: bool,
     #[arg(long)]
     pub(crate) include_sensitive: bool,
+    /// Also index build output (`target/`, `dist/`, `build/`, ... next to a project file) and
+    /// files the repository's `.gitignore` ignores. Left out by default.
+    #[arg(long)]
+    pub(crate) include_build_output: bool,
     #[arg(long)]
     pub(crate) max_files: Option<usize>,
     #[arg(long = "exclude")]
@@ -68,6 +72,10 @@ pub(crate) struct SearchArgs {
     pub(crate) include_hidden: bool,
     #[arg(long)]
     pub(crate) include_sensitive: bool,
+    /// Also index build output (`target/`, `dist/`, `build/`, ... next to a project file) and
+    /// files the repository's `.gitignore` ignores. Left out by default.
+    #[arg(long)]
+    pub(crate) include_build_output: bool,
     #[arg(long)]
     pub(crate) max_files: Option<usize>,
     #[arg(long = "exclude")]
@@ -102,6 +110,10 @@ pub(crate) struct BriefArgs {
     pub(crate) include_hidden: bool,
     #[arg(long)]
     pub(crate) include_sensitive: bool,
+    /// Also index build output (`target/`, `dist/`, `build/`, ... next to a project file) and
+    /// files the repository's `.gitignore` ignores. Left out by default.
+    #[arg(long)]
+    pub(crate) include_build_output: bool,
     #[arg(long)]
     pub(crate) max_files: Option<usize>,
     #[arg(long = "exclude")]

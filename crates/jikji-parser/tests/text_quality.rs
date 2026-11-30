@@ -260,3 +260,56 @@ fn pptx_runs_join_and_slide_parts_are_ordered_without_layout_noise() {
         ParseStatus::Failed
     );
 }
+
+#[test]
+fn a_replacement_character_saved_in_a_cell_or_paragraph_does_not_drop_the_document() {
+    // Real spreadsheets carry a U+FFFD that someone pasted into one cell ("현금\u{fffd} 환자가 ...").
+    // That character is left out; the rest of the text is indexed. Bytes that do not decode are
+    // still a failure.
+    let registry = ParserRegistry::with_defaults();
+    let cases = [
+        (
+            "book.xlsx",
+            "xl/sharedStrings.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst><si><t>분야</t></si><si><t>현금\u{fffd} 환자 호흡곤란 검사</t></si><si><t>마지막셀</t></si></sst>",
+        ),
+        (
+            "doc.docx",
+            "word/document.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><w:document><w:body><w:p><w:r><w:t>현금\u{fffd} 환자 호흡곤란 검사 마지막셀 분야</w:t></w:r></w:p></w:body></w:document>",
+        ),
+        (
+            "doc.hwpx",
+            "Contents/section0.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><p>현금\u{fffd} 환자 호흡곤란 검사 마지막셀 분야</p>",
+        ),
+    ];
+    for (name, member, xml) in cases {
+        for _ in 0..2 {
+            let parsed = registry.parse_bytes(name, &zip_xml(member, xml.as_bytes()), 1_000);
+            assert_eq!(parsed.status, ParseStatus::Success, "{name}");
+            assert!(
+                parsed.text.contains("현금 환자 호흡곤란"),
+                "{name}: {}",
+                parsed.text
+            );
+            assert!(parsed.text.contains("마지막셀"), "{name}: {}", parsed.text);
+            assert!(!parsed.text.contains('\u{fffd}'), "{name}");
+        }
+        // Undecodable bytes in the same place still fail the document.
+        let broken = xml.replace('\u{fffd}', "").into_bytes();
+        let mut broken = broken;
+        broken.extend_from_slice(&[0xff, 0xfe, 0xfd]);
+        let parsed = registry.parse_bytes(name, &zip_xml(member, &broken), 1_000);
+        assert_eq!(parsed.status, ParseStatus::Failed, "{name}");
+    }
+    // Nothing but replacement characters is no text at all.
+    let only =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><sst><si><t>\u{fffd}\u{fffd}</t></si></sst>";
+    let parsed = registry.parse_bytes(
+        "e.xlsx",
+        &zip_xml("xl/sharedStrings.xml", only.as_bytes()),
+        100,
+    );
+    assert!(parsed.text.trim().is_empty());
+}

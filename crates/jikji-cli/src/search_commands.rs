@@ -578,10 +578,16 @@ fn emit_find_recovery(
     // Every value is shell-quoted: the proof embeds the root and the query verbatim, so it holds
     // spaces, quotes and `$` whenever they do. Pasted unquoted, the words after the first space
     // become stray arguments (`error: unexpected argument`).
+    // A small project folder is indexed by the one retry the contract allows: the retry carries
+    // `--auto-prepare`, so it returns results instead of the same "not indexed" answer.
+    let auto_verdict = (index_status == "missing" && args.root.exists())
+        .then(|| crate::auto_prepare_guard::judge(&args.root));
+    let auto_ok = auto_verdict == Some(crate::auto_prepare_guard::AutoPrepareVerdict::Allowed);
     let retry_command = format!(
-        "jikji find {} {} --json --after-jikji-retry --retry-proof {}",
+        "jikji find {} {} --json{} --after-jikji-retry --retry-proof {}",
         crate::query_shape::shell_quote(&args.root.display().to_string()),
         crate::query_shape::shell_quote(&args.query),
+        if auto_ok { " --auto-prepare" } else { "" },
         crate::query_shape::shell_quote(&proof)
     );
     let mut payload = serde_json::json!({
@@ -626,10 +632,23 @@ fn emit_find_recovery(
                 listed.join(", ")
             ));
         }
-        next_steps.push(format!(
-            "If this folder should be searchable, ask the user before indexing it: jikji prepare {} --json (find never indexes by itself).",
-            args.root.display()
-        ));
+        match auto_verdict {
+            Some(crate::auto_prepare_guard::AutoPrepareVerdict::Allowed) => {
+                next_steps.push(format!(
+                    "This looks like a project folder. Index it and search in one step: jikji find {} <query> --json --auto-prepare (the index is kept in Jikji's data folder; nothing is written into the folder).",
+                    crate::query_shape::shell_quote(&args.root.display().to_string())
+                ));
+            }
+            Some(other) => {
+                payload["auto_prepare_refused"] = serde_json::json!(other.code());
+                next_steps.push(format!(
+                    "{} It is not indexed automatically: ask the user before indexing it: jikji prepare {} --json.",
+                    other.explanation(),
+                    crate::query_shape::shell_quote(&args.root.display().to_string())
+                ));
+            }
+            None => {}
+        }
     } else if reason == "path_not_found" {
         next_steps.push("Check the folder path (it must exist; use an absolute path or a path relative to the current directory).".to_owned());
     }
@@ -671,7 +690,14 @@ pub(crate) fn maybe_prepare_for_search(
     background_refresh: bool,
 ) -> jikji_core::Result<PreparedSearchStatus> {
     let status = search_index_status(root, stale_after_seconds);
-    if fresh || (status.should_prepare && auto_prepare) {
+    // `--auto-prepare` indexes by itself only a small project folder: a home folder, drive, cloud
+    // mount, oversized tree or a folder overlapping an indexed root is left for the user to decide
+    // (`--fresh` is an explicit request for a reindex and is not limited).
+    let auto_allowed = status.should_prepare
+        && auto_prepare
+        && crate::auto_prepare_guard::judge(root)
+            == crate::auto_prepare_guard::AutoPrepareVerdict::Allowed;
+    if fresh || auto_allowed {
         prepare(root, options)?;
         let next = search_index_status(root, stale_after_seconds);
         return Ok(PreparedSearchStatus {

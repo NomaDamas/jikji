@@ -71,7 +71,7 @@ fn row_from_card(
     let ext = value_str(card, "ext").unwrap_or_default();
     let text_cache_path = value_str(card, "text_cache_path").unwrap_or_default();
     let summary = value_str(card, "summary").unwrap_or_default();
-    let body = body_for(
+    let (body, text_truncated) = body_for(
         root,
         storage_dir,
         &path,
@@ -111,6 +111,9 @@ fn row_from_card(
         "summary": summary,
         "text_cache_path": text_cache_path,
         "body_text": body,
+        // Text past the searchable limit, or more distinct words than the index keeps: a word
+        // that is only in the rest of the file is not found, and the result says so.
+        "text_truncated": text_truncated || body_terms_capped(&body),
         "map_chunks": chunks,
         "evidence_previews": array_values(card, "evidence_previews"),
         "evidence": evidence_for(&body, &summary, &name),
@@ -128,6 +131,12 @@ fn row_from_card(
     })
 }
 
+/// Characters of a file's text that are searchable. A file with more text is searched in its first
+/// `BODY_MAX_CHARS` characters only and its result says so (`text_truncated`); the limit keeps the
+/// index of a folder of logs or dumps from growing without bound.
+pub(crate) const BODY_MAX_CHARS: usize = 400_000;
+
+/// The searchable text of a file, and whether more text exists beyond `BODY_MAX_CHARS`.
 fn body_for(
     root: &Path,
     storage_dir: &Path,
@@ -136,14 +145,21 @@ fn body_for(
     text_cache_path: &str,
     chunks_by_path: &BTreeMap<String, Vec<&Value>>,
     policy: &CloudContentPolicy,
-) -> String {
+) -> (String, bool) {
     let mut body_parts = Vec::new();
-    let cached = read_cache_text(storage_dir, text_cache_path, 64_000);
-    let cache_empty = cached.is_empty();
-    body_parts.push(cached);
-    if cache_empty && is_native_text_ext(ext) && policy.allows(&root.join(path)) {
-        body_parts.push(read_source_text(root.join(path), 24_000));
+    // One character more than the limit is read: its presence is what says the text goes on.
+    let mut text = read_cache_text(storage_dir, text_cache_path, BODY_MAX_CHARS + 1);
+    if text.is_empty() && is_native_text_ext(ext) && policy.allows(&root.join(path)) {
+        text = read_source_text(root.join(path), BODY_MAX_CHARS + 1);
     }
+    let truncated = match text.char_indices().nth(BODY_MAX_CHARS) {
+        Some((cut, _)) => {
+            text.truncate(cut);
+            true
+        }
+        None => false,
+    };
+    body_parts.push(text);
     for chunk in chunks_by_path.get(path).into_iter().flatten().take(48) {
         body_parts.push(value_str(chunk, "preview").unwrap_or_default());
         body_parts.push(array_text(chunk, "content_terms"));
@@ -151,7 +167,7 @@ fn body_for(
         body_parts.push(array_text(chunk, "phrase_signatures"));
         body_parts.push(array_text(chunk, "intent_tags"));
     }
-    body_parts.join("\n")
+    (body_parts.join("\n"), truncated)
 }
 
 pub(crate) fn row_terms(row: &IndexRow) -> BTreeSet<String> {
@@ -165,6 +181,11 @@ pub(crate) fn row_terms(row: &IndexRow) -> BTreeSet<String> {
     out
 }
 
+/// Distinct words (with their Hangul n-grams) kept for the text of one file. Measured on 300 real
+/// documents: 4096 cut a quarter of them short, 32768 about one in a hundred, for half again as
+/// many index rows.
+pub(crate) const BODY_MAX_TERMS: usize = 32_768;
+
 pub(crate) fn fielded_terms(row: &IndexRow) -> BTreeMap<&'static str, BTreeSet<(String, usize)>> {
     let mut fields = BTreeMap::new();
     fields.insert(
@@ -176,13 +197,22 @@ pub(crate) fn fielded_terms(row: &IndexRow) -> BTreeMap<&'static str, BTreeSet<(
     );
     fields.insert("name", token_counts(&row.name, 4096));
     fields.insert("ext", token_counts(row.ext.trim_start_matches('.'), 128));
-    fields.insert("body", token_counts(&row.body, 4096));
+    fields.insert("body", token_counts(&row.body, BODY_MAX_TERMS));
     fields.insert("meta", token_counts(&row.summary, 1024));
+    // The `semantic` field repeats the body for ranking; it keeps the earlier limit so ranking and
+    // index size stay as they were, while the `body` field above makes the rest of a long text
+    // findable.
     fields.insert(
         "semantic",
         token_counts(&format!("{} {}", row.summary, row.body), 4096),
     );
     fields
+}
+
+/// True when `body` yields more tokens than the index keeps for it, so its last words are not
+/// searchable.
+fn body_terms_capped(body: &str) -> bool {
+    crate::tokenizer::tokens(body, BODY_MAX_TERMS + 1).len() > BODY_MAX_TERMS
 }
 
 pub(crate) fn field_weight(field: &str) -> f64 {

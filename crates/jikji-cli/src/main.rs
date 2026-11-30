@@ -18,6 +18,7 @@ use crate::search_graph::run_graph;
 
 mod agent_commands;
 mod args;
+mod auto_prepare_guard;
 mod bench_commands;
 mod gui_commands;
 mod output;

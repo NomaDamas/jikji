@@ -78,10 +78,24 @@ directory. That is the expected fast-start path; it is separate from `find`.
   note `cloud_filename_only` means contents of that folder are not indexed. Approve one folder
   with `jikji prepare FOLDER --approve-cloud-content` (ask the user first); withdraw with
   `--revoke-cloud-content`.
+- Missing index (`index_status=missing`, `reason=not_indexed`): for a small project folder the
+  retry in `next_commands[0]` carries `--auto-prepare` and indexes the folder, then answers in one
+  call (the index lives in Jikji's data folder; nothing is written into the folder). `find`
+  `--auto-prepare` never indexes a home folder or a folder above it, a filesystem root, a cloud
+  mount, a tree of more than 5000 files (build, dependency and hidden folders not counted) or a
+  folder overlapping an indexed root; the answer then carries `auto_prepare_refused`
+  (`broad_root`, `cloud_drive`, `too_large`, `overlaps_indexed_root`) and `next_steps[]` says to
+  ask the user before `jikji prepare`. `--no-auto-prepare` turns the retry off.
+- Build output is left out of indexes by default: `target/`, `dist/`, `build/`, `out/`, `.next/`,
+  `.nuxt/` next to a project file, and, inside a git work tree, whatever its `.gitignore` files
+  ignore. `prepare`/`find --include-build-output` keeps everything (the manifest records the
+  choice in `build_output.excluded`, and the freshness check follows it, so indexes made by older
+  releases are not reported as changed).
 - `notes[]` codes: `pattern_syntax_not_supported`, `identifier_files_only`,
   `non_text_name_match_only`, `non_text_content_not_searchable`, `freshness_not_checked`,
   `searched_enclosing_index`, `no_match_in_index`, `scope_has_no_indexed_files`,
-  `path_not_found`, `empty_query`. `coverage` (empty results) counts indexed files by kind.
+  `path_not_found`, `empty_query`, `text_truncated` (a result whose text is longer than the
+  indexed part, about 400 000 characters, lacks some request words: `results[].text_truncated`). `coverage` (empty results) counts indexed files by kind.
 
 ## Do Not Crawl First
 

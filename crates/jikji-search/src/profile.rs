@@ -118,7 +118,8 @@ pub fn profile_results(root: &Path, payload: &Value, query: &str) -> Result<Vec<
     // The body is read only for the results that get a snippet.
     let mut statement = con
         .prepare(
-            "SELECT ext, COALESCE(body_size, 0), CASE WHEN ?3 THEN body_blob END \
+            "SELECT ext, COALESCE(body_size, 0), CASE WHEN ?3 THEN body_blob END, \
+                    COALESCE(json_extract(row_json, '$.text_truncated'), 0) \
              FROM search_docs WHERE root_id=?1 AND path=?2",
         )
         .map_err(|source| sqlite_error(&index_path, source))?;
@@ -131,10 +132,11 @@ pub fn profile_results(root: &Path, payload: &Value, query: &str) -> Result<Vec<
                     row.get::<_, String>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, Option<Vec<u8>>>(2)?,
+                    row.get::<_, i64>(3)? != 0,
                 ))
             })
             .ok();
-        let (ext, body, blob) = row.unwrap_or_default();
+        let (ext, body, blob, text_truncated) = row.unwrap_or_default();
         let kind = file_kind(&ext);
         let compact_path = compact_lookup_text(path);
         let mut matched = Vec::new();
@@ -165,14 +167,20 @@ pub fn profile_results(root: &Path, payload: &Value, query: &str) -> Result<Vec<
             terms.extend(words.iter().cloned());
             snippet_around(text, &terms)
         });
-        out.push(json!({
+        let mut result = json!({
             "path": path,
             "file_kind": kind.as_str(),
             "text_indexed": body > 0,
             "matched_in": matched,
             "matched_words": found,
             "snippet": snippet,
-        }));
+        });
+        // Only the start of this file's text is searchable: a word that is only further on was
+        // not looked at. Absent for files whose whole text is indexed (and in older indexes).
+        if text_truncated {
+            result["text_truncated"] = json!(true);
+        }
+        out.push(result);
     }
     Ok(out)
 }

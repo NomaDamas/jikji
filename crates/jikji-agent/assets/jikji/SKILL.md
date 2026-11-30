@@ -91,8 +91,13 @@ Interpret the JSON contract within this discovery request only:
   or `path_not_found`.
 - `index_status=missing` carries `reason` and `next_steps[]`. `not_indexed` means no index
   covers the folder; `indexed_roots_inside[]` lists indexed folders below it that can be
-  searched instead. `find` never indexes by itself: ask the user before running
-  `jikji prepare`.
+  searched instead. A small project folder is indexed by the retry the answer names
+  (`next_commands[0]` carries `--auto-prepare`): run it as written, it indexes the folder and
+  answers in the same call; the index is kept in Jikji's data folder and nothing is written into
+  the folder. A home folder, a drive root, a cloud mount, a tree of more than 5000 files or a folder
+  that overlaps an indexed root is never indexed automatically: `auto_prepare_refused` names why
+  (`broad_root`, `cloud_drive`, `too_large`, `overlaps_indexed_root`); ask the user before running
+  `jikji prepare` on it, or search a narrower folder.
 - `jikji_version` is in every result. If `jikji --version` differs from the build that
   produced the skill or the index, say so instead of guessing; a stale installed binary
   lacks the behaviour above.
@@ -124,6 +129,10 @@ against file names, folders and the text of indexed files; the plan says what th
   `non_text_content_not_searchable` and `coverage` (files by kind and how many have indexed text):
   search by the file's name, folder or date instead, or ask the user before running
   `jikji deep-index` (OCR/transcription) on the folder.
+- `results[].text_truncated=true`: the file has more text than Jikji indexes (about 400 000
+  characters, or more distinct words than it keeps), so only its first part was searched. Note
+  `text_truncated` appears when such a result is missing some of the request's words: grep inside
+  that file for them before concluding they are not there.
 - `request_plan.not_searched` lists what this request could not look at; `coverage` (on empty
   results) shows what the index can search by text at all.
 
@@ -170,6 +179,11 @@ Lessons from agent logs. Each is a general rule, not a case:
 - **Hidden folders (`.claude`, `.codex`, `.config`) are not in default indexes.** An empty result
   there carries `scope_has_no_indexed_files` and says so; a refresh of the parent will not add them.
   Search them with `grep`, or ask the user before `jikji prepare <folder> --include-hidden`.
+- **Build output is not in default indexes.** `target/`, `dist/`, `build/`, `out/`, `.next/`
+  beside a project file (`Cargo.toml`, `package.json`, ...) and anything a repository's
+  `.gitignore` ignores are left out, so generated copies never crowd out the source. A `build`
+  folder of documents with no project file beside it is kept. To search build output, grep it, or
+  ask the user before `jikji prepare <folder> --include-build-output`.
 - **Check the binary once.** `jikji --version` must match `jikji_version` in results. A broken or
   shadowing `jikji` earlier on `PATH` (for example a leftover Python entry point) fails before any
   search runs: report it instead of falling back silently.
@@ -188,8 +202,9 @@ each failure by narrowing, never by sweeping a wide folder:
   file name, name a narrower folder, or `grep` inside the folder you mean.
 - **`scope_has_no_indexed_files`** for a project folder: the enclosing index (usually the home
   folder) holds none of its files, for example because the project was created after that index.
-  Do not conclude the file does not exist. Ask the user, then run
-  `jikji prepare <project> --no-agent-rules` (it reads only that folder), and search again.
+  Do not conclude the file does not exist. Run
+  `jikji find <project> "<query>" --json --auto-prepare` (it indexes only that small project folder
+  and answers in one call); if the answer carries `auto_prepare_refused`, ask the user first.
 - **`freshness_not_checked`**: the folder is too large to compare with the index within the time
   limit. A file created or renamed since the last index may be missing: read recently edited
   files directly.
